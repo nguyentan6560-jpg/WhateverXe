@@ -5757,6 +5757,27 @@ bool XE::processDisplay13Framebuffer(KernelPatcher &patcher,size_t index,mach_vm
  display13FBMemoryReady=C{C::MemoryGroup13,installed}.ready();
  const bool backend=C::display13(installed).ready();
 	IORegistryEntry::getRegistryRoot()->setProperty("N97FramebufferBackendReady",backend);
+    // Test patch: setupDisplayTiming() leaves its output uninitialised when the
+    // AGDC link-modeset callback fails or returns a bad index, and SetupTimings()
+    // then divides by zero. Send both error exits to the existing path that
+    // copies the requested timing through unchanged.
+    {
+        static const uint8_t before[2][6] {{0x0F,0x84,0xDE,0x01,0x00,0x00},{0x0F,0x83,0xF5,0x01,0x00,0x00}};
+        static const uint8_t after[2][6]  {{0x0F,0x84,0xCA,0x04,0x00,0x00},{0x0F,0x83,0xB9,0x04,0x00,0x00}};
+        static const uint32_t offset[2] {0x68322,0x68333};
+        bool known=size>0x68339;
+        for(unsigned i=0;known && i<2;++i)
+            known=!memcmp(reinterpret_cast<void *>(address+offset[i]),before[i],6);
+        bool patched=false;
+        if(known && MachInfo::setKernelWriting(true,KernelPatcher::kernelWriteLock)==KERN_SUCCESS) {
+            for(unsigned i=0;i<2;++i)
+                lilu_os_memcpy(reinterpret_cast<void *>(address+offset[i]),after[i],6);
+            MachInfo::setKernelWriting(false,KernelPatcher::kernelWriteLock);
+            patched=true;
+        }
+        IORegistryEntry::getRegistryRoot()->setProperty("WEXTimingFallbackPatched",patched);
+        SYSLOG("xe","timing fallback patch: %d",patched);
+    }
 	return true; // Installed routes; actual startup/scanout still require runtime checks.
 }
 
